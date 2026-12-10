@@ -275,31 +275,6 @@ Example alert rule if you also want Prometheus-side alerting: `uptime_target_up 
 
 ---
 
-## 5. Upload to GitHub
-
-Create an empty repository on https://github.com/new (name it `web-uptime-monitor`, **do not** add a README,
-license or .gitignore), then from the project folder:
-
-```bash
-git init -b main
-git add .
-git commit -m "Initial commit: web uptime & performance monitor"
-git remote add origin https://github.com/YOUR_USERNAME/web-uptime-monitor.git
-git push -u origin main
-```
-
-Or with the GitHub CLI (creates the repo and pushes in one step):
-
-```bash
-git init -b main && git add . && git commit -m "Initial commit"
-gh repo create web-uptime-monitor --public --source=. --remote=origin --push
-```
-
-`.env` and `.streamlit/secrets.toml` are in `.gitignore`; check `git status` to make sure no secrets are staged.
-After the first push, the **CI** workflow (lint, tests, config validation, Docker build) runs automatically
-on the *Actions* tab. Then replace `YOUR_USERNAME` in this README (the CI badge and clone URLs).
-
----
 
 ## 6. Configuration reference
 
