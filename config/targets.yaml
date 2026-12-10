@@ -1,0 +1,31 @@
+# Websites / APIs to monitor. Edit and save: the monitor hot-reloads this file
+# (checked every 60 s), no restart needed.
+#
+# Per-target options (only `name` and `url` are required):
+#   method:           GET (default) | HEAD | POST ...
+#   interval_seconds: seconds between checks (default 60, minimum 10)
+#   timeout_seconds:  per-request timeout (default 10)
+#   expected_status:  [200, 204]  -> accepted status codes. Default: any 2xx/3xx
+#   keyword:          text that must appear in the response body
+#   verify_ssl:       true (default). false = skip certificate verification
+#   check_ssl_expiry: true (default). Alert when the certificate is close to expiry
+#   headers:          extra request headers, e.g. {Authorization: "Bearer xyz"}
+
+targets:
+  - name: Example
+    url: https://example.com
+    interval_seconds: 60
+    keyword: "Example Domain"
+
+  - name: GitHub
+    url: https://github.com
+    interval_seconds: 60
+
+  - name: GitHub API
+    url: https://api.github.com
+    interval_seconds: 120
+    expected_status: [200]
+
+  - name: Python.org
+    url: https://www.python.org
+    interval_seconds: 120

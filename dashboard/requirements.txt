@@ -1,0 +1,6 @@
+# Used by Streamlit Community Cloud (it reads the requirements file next to the entrypoint)
+streamlit>=1.40,<2
+plotly>=5.24,<8
+pandas>=2.2,<4
+SQLAlchemy>=2.0,<3
+psycopg2-binary>=2.9,<3

@@ -1,0 +1,10 @@
+# Runtime dependencies (monitor service + dashboard)
+httpx>=0.27,<1
+APScheduler>=3.10,<4
+SQLAlchemy>=2.0,<3
+psycopg2-binary>=2.9,<3
+prometheus-client>=0.20,<1
+PyYAML>=6,<7
+streamlit>=1.40,<2
+plotly>=5.24,<8
+pandas>=2.2,<4

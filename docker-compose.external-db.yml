@@ -1,0 +1,29 @@
+# Runs ONLY the monitor, against a PostgreSQL you host elsewhere (Neon, Supabase, your own server...).
+# Usage:  set DATABASE_URL in .env, then
+#         docker compose -f docker-compose.external-db.yml up -d --build
+name: uptime-monitor-external-db
+
+services:
+  monitor:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env (postgresql://user:pass@host/db?sslmode=require)}
+      TARGETS_FILE: /app/config/targets.yaml
+      METRICS_PORT: "8000"
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      FAILURE_THRESHOLD: ${FAILURE_THRESHOLD:-2}
+      SSL_WARN_DAYS: ${SSL_WARN_DAYS:-14}
+      RETENTION_DAYS: ${RETENTION_DAYS:-30}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./config:/app/config:ro
+    ports:
+      - "127.0.0.1:8000:8000" # Prometheus metrics, local only
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/metrics', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
