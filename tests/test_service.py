@@ -38,7 +38,7 @@ def env():
     db = Database("sqlite://")
     db.init_schema()
     target = Target(name="site", url="https://site.test")
-    ids = db.sync_targets([target])
+    ids = db.sync_file_targets([target])
     notifier = FakeNotifier()
     svc = MonitorService(db, notifier, failure_threshold=2, ssl_warn_days=14)
     svc.register("site", ids["site"])
@@ -100,12 +100,12 @@ def test_ssl_warning_and_cooldown(env):
     assert notifier.events == [("ssl", "site", 10)]
 
 
-def test_sync_targets_disables_removed():
+def test_sync_file_targets_disables_removed():
     db = Database("sqlite://")
     db.init_schema()
     a, b = Target(name="a", url="https://a.test"), Target(name="b", url="https://b.test")
-    db.sync_targets([a, b])
-    ids = db.sync_targets([a])
+    db.sync_file_targets([a, b])
+    ids = db.sync_file_targets([a])
     assert set(ids) == {"a"}
     with db.engine.connect() as c:
         from monitor.db import targets_table

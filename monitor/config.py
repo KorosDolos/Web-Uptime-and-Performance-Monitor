@@ -143,16 +143,24 @@ def parse_target(raw: object, index: int) -> Target:
     )
 
 
-def load_targets(path: Path) -> list[Target]:
-    """Read and validate targets.yaml. Raises ConfigError on any problem."""
+def load_targets(path: Path, allow_empty: bool = False) -> list[Target]:
+    """Read and validate targets.yaml. Raises ConfigError on any problem.
+
+    With allow_empty=True a missing file or an empty list is fine (targets can also be added from
+    the dashboard).
+    """
     try:
         data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
+        if allow_empty:
+            return []
         raise ConfigError(f"Targets file not found: {path}") from exc
     except yaml.YAMLError as exc:
         raise ConfigError(f"Invalid YAML in {path}: {exc}") from exc
 
     items = (data or {}).get("targets") if isinstance(data, dict) else None
+    if not items and allow_empty:
+        return []
     if not isinstance(items, list) or not items:
         raise ConfigError(f"{path} must contain a non-empty 'targets:' list")
 

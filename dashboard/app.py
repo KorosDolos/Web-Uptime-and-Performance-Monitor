@@ -9,6 +9,7 @@ import hmac
 import inspect
 import os
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlparse
 
 import pandas as pd
 import plotly.express as px
@@ -212,6 +213,160 @@ def bucket_for(range_seconds: int) -> int:
 
 
 # ---------------------------------------------------------------------------------------------
+# manage targets (add / edit / pause / delete sites from the browser)
+# ---------------------------------------------------------------------------------------------
+MAX_UI_TARGETS = 100
+TARGET_COLUMNS = (
+    "name, url, interval_seconds, timeout_seconds, method, expected_status, keyword, "
+    "verify_ssl, check_ssl_expiry, source, enabled"
+)
+
+
+def editing_allowed() -> bool:
+    flag = (get_setting("ALLOW_TARGET_EDITING") or "").strip().lower() in ("1", "true", "yes", "on")
+    return bool(get_setting("DASHBOARD_PASSWORD")) or flag
+
+
+def validate_target(name, url, interval, timeout, expected_raw, keyword):
+    """Returns (clean_values, None) or (None, error_message)."""
+    name, url = (name or "").strip(), (url or "").strip()
+    if not name:
+        return None, "Please enter a name."
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None, "The URL must start with http:// or https://"
+    if not 10 <= int(interval) <= 86400:
+        return None, "Check interval must be between 10 and 86400 seconds."
+    if not 1 <= float(timeout) <= 60:
+        return None, "Timeout must be between 1 and 60 seconds."
+    codes = [c.strip() for c in (expected_raw or "").split(",") if c.strip()]
+    if not all(c.isdigit() and 100 <= int(c) <= 599 for c in codes):
+        return None, "Accepted status codes must be numbers like 200, 204."
+    return {
+        "name": name, "url": url, "interval": int(interval), "timeout": float(timeout),
+        "expected": ",".join(codes) or None, "keyword": (keyword or "").strip()[:200] or None,
+    }, None
+
+
+def write(sql: str, params: dict) -> None:
+    with get_engine(DB_URL).begin() as conn:
+        conn.execute(text(sql), params)
+    st.cache_data.clear()
+
+
+def flash_and_rerun(message: str) -> None:
+    st.session_state["flash"] = message
+    st.rerun()
+
+
+def manage_targets() -> None:
+    if message := st.session_state.pop("flash", None):
+        st.success(message)
+    try:
+        table = query(f"SELECT {TARGET_COLUMNS} FROM targets ORDER BY name")
+    except Exception:  # noqa: BLE001
+        st.error("The database has not been upgraded yet. Restart the monitor service once "
+                 "(`docker compose up -d --build`) and reload this page.")
+        return
+
+    if not table.empty:
+        st.dataframe(
+            pd.DataFrame({
+                "Name": table["name"], "URL": table["url"], "Every (s)": table["interval_seconds"],
+                "Added in": table["source"].map({"file": "targets.yaml", "ui": "dashboard"}),
+                "State": table["enabled"].map({True: "Active", False: "Paused"}),
+            }),
+            hide_index=True, **stretch(st.dataframe),
+        )
+        st.caption("Sites from targets.yaml can only be changed in that file. Sites added here can be edited below.")
+    else:
+        st.info("No sites yet. Add your first one below.")
+
+    if not editing_allowed():
+        st.warning("Adding sites from the browser is turned off. Set DASHBOARD_PASSWORD (recommended) or "
+                   "ALLOW_TARGET_EDITING=true for the dashboard to enable it.")
+        return
+    if not get_setting("DASHBOARD_PASSWORD"):
+        st.caption("⚠️ No dashboard password is set: anyone who can open this page can add sites. "
+                   "Set DASHBOARD_PASSWORD before exposing it on the internet.")
+
+    mine = table[table["source"] == "ui"]["name"].tolist() if not table.empty else []
+    choice = st.selectbox("Add or edit", ["➕ Add a new site", *mine])
+    row = None if choice.startswith("➕") else table[table["name"] == choice].iloc[0]
+    k = choice  # widget keys include the selection so the form resets when it changes
+
+    with st.form(f"target-form-{k}", clear_on_submit=row is None):
+        name = st.text_input("Name", value="" if row is None else row["name"], key=f"n-{k}",
+                             disabled=row is not None, max_chars=100, placeholder="My website")
+        url = st.text_input("URL", value="" if row is None else row["url"], key=f"u-{k}",
+                            placeholder="https://example.com")
+        c1, c2 = st.columns(2)
+        interval = c1.number_input("Check every (seconds)", 10, 86400, key=f"i-{k}", step=10,
+                                   value=60 if row is None else int(row["interval_seconds"]))
+        timeout = c2.number_input("Timeout (seconds)", 1, 60, key=f"t-{k}",
+                                  value=10 if row is None else int(row["timeout_seconds"]))
+        keyword = st.text_input("Page must contain this text (optional)", key=f"k-{k}",
+                                value="" if row is None or pd.isna(row["keyword"]) else row["keyword"])
+        with st.expander("Advanced"):
+            method = st.selectbox("Method", ["GET", "HEAD"], key=f"m-{k}",
+                                  index=0 if row is None or row["method"] != "HEAD" else 1)
+            expected = st.text_input("Accepted status codes (empty = any 2xx/3xx)", key=f"e-{k}",
+                                     placeholder="200, 204",
+                                     value="" if row is None or pd.isna(row["expected_status"])
+                                     else row["expected_status"])
+            verify = st.checkbox("Verify the TLS certificate", key=f"v-{k}",
+                                 value=True if row is None else bool(row["verify_ssl"]))
+            ssl_check = st.checkbox("Warn when the certificate is about to expire", key=f"s-{k}",
+                                    value=True if row is None else bool(row["check_ssl_expiry"]))
+        submitted = st.form_submit_button("Save changes" if row is not None else "Add site", type="primary")
+
+    if submitted:
+        final_name = row["name"] if row is not None else name
+        data, error = validate_target(final_name, url, interval, timeout, expected, keyword)
+        if error:
+            st.error(error)
+        else:
+            data.update(method=method, verify=bool(verify), ssl=bool(ssl_check))
+            try:
+                if row is None:
+                    if len(mine) >= MAX_UI_TARGETS:
+                        st.error(f"Limit reached: at most {MAX_UI_TARGETS} sites can be added here.")
+                        return
+                    if data["name"] in table["name"].tolist():
+                        st.error("A site with this name already exists. Choose another name.")
+                        return
+                    write(
+                        "INSERT INTO targets (name, url, interval_seconds, enabled, created_at, source, method, "
+                        "timeout_seconds, expected_status, keyword, verify_ssl, check_ssl_expiry) "
+                        "VALUES (:name, :url, :interval, true, now(), 'ui', :method, :timeout, :expected, "
+                        ":keyword, :verify, :ssl)", data)
+                    flash_and_rerun(f"Added “{data['name']}”. Its first check runs within about 30 seconds.")
+                else:
+                    write(
+                        "UPDATE targets SET url=:url, interval_seconds=:interval, method=:method, "
+                        "timeout_seconds=:timeout, expected_status=:expected, keyword=:keyword, "
+                        "verify_ssl=:verify, check_ssl_expiry=:ssl WHERE name=:name AND source='ui'", data)
+                    flash_and_rerun(f"Saved “{data['name']}”. The monitor applies it within about 15 seconds.")
+            except Exception as exc:  # noqa: BLE001
+                if type(exc).__name__ in ("RerunException", "StopException"):
+                    raise
+                st.error(f"Could not save ({type(exc).__name__}).")
+
+    if row is not None:
+        st.divider()
+        paused = not bool(row["enabled"])
+        b1, b2 = st.columns(2)
+        if b1.button("▶ Resume monitoring" if paused else "⏸ Pause monitoring", key=f"p-{k}"):
+            write("UPDATE targets SET enabled=:flag WHERE name=:name AND source='ui'",
+                  {"flag": paused, "name": row["name"]})
+            flash_and_rerun(f"{'Resumed' if paused else 'Paused'} “{row['name']}”.")
+        confirm = b2.checkbox("Also delete its history", key=f"c-{k}")
+        if b2.button("🗑 Delete site", key=f"d-{k}", disabled=not confirm):
+            write("DELETE FROM targets WHERE name=:name AND source='ui'", {"name": row["name"]})
+            flash_and_rerun(f"Deleted “{row['name']}”.")
+
+
+# ---------------------------------------------------------------------------------------------
 # page
 # ---------------------------------------------------------------------------------------------
 DB_URL_RAW = get_setting("DATABASE_URL")
@@ -230,21 +385,21 @@ except Exception as exc:  # noqa: BLE001
     st.error(f"Cannot read from the database ({type(exc).__name__}). Is the monitor running and DATABASE_URL correct?")
     st.stop()
 
-if not all_names:
-    st.info("No targets yet. Start the monitor service so it can register the targets from targets.yaml.")
-    st.stop()
+# keep the target filter in sync: new sites are selected automatically, deleted ones disappear
+known = st.session_state.get("known_names")
+selection = st.session_state.get("selected_targets", list(all_names))
+if known is not None:
+    selection = selection + [n for n in all_names if n not in known]
+st.session_state["selected_targets"] = [n for n in selection if n in all_names]
+st.session_state["known_names"] = list(all_names)
 
 with st.sidebar:
     st.header("Filters")
     range_label = st.selectbox("Time range", list(RANGES), index=2)
-    selected = st.multiselect("Targets", all_names, default=all_names)
+    selected = st.multiselect("Targets", all_names, key="selected_targets")
     auto_refresh = st.toggle("Auto-refresh", value=True)
     refresh_seconds = st.slider("Refresh every (s)", 15, 300, 30, step=5, disabled=not auto_refresh)
     st.caption("Times are shown in UTC.")
-
-if not selected:
-    st.warning("Select at least one target in the sidebar.")
-    st.stop()
 
 range_seconds = RANGES[range_label]
 names = tuple(selected)
@@ -375,4 +530,14 @@ def dashboard() -> None:
     st.caption(f"Updated {now:%Y-%m-%d %H:%M:%S} UTC")
 
 
-dashboard()
+
+tab_dashboard, tab_manage = st.tabs(["📊 Dashboard", "⚙️ Manage sites"])
+with tab_dashboard:
+    if not all_names:
+        st.info("No sites yet. Open the “Manage sites” tab to add your first one.")
+    elif not selected:
+        st.warning("Select at least one target in the sidebar.")
+    else:
+        dashboard()
+with tab_manage:
+    manage_targets()

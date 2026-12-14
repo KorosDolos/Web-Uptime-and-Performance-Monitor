@@ -39,8 +39,10 @@ def record(name: str, result: CheckResult) -> None:
 
 def forget(name: str) -> None:
     """Drop all series for a target that was removed from targets.yaml."""
-    for metric in (UP, RESPONSE, TTFB, STATUS, SSL_DAYS, LAST_CHECK):
+    removals = [(m, (name,)) for m in (UP, RESPONSE, TTFB, STATUS, SSL_DAYS, LAST_CHECK, DURATION)]
+    removals += [(CHECKS, (name, "success")), (CHECKS, (name, "failure"))]
+    for metric, labels in removals:
         try:
-            metric.remove(name)
+            metric.remove(*labels)
         except KeyError:
             pass

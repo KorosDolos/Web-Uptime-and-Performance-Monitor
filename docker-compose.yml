@@ -58,6 +58,7 @@ services:
     environment:
       DATABASE_URL: *db-url
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      ALLOW_TARGET_EDITING: ${ALLOW_TARGET_EDITING:-true}
     ports:
       - "8501:8501"
 

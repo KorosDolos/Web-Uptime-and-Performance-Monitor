@@ -22,14 +22,18 @@ from sqlalchemy import (
     create_engine,
     delete,
     insert,
+    inspect,
     select,
+    text,
+    true,
     update,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.schema import CreateColumn
 
 from .checker import CheckResult
-from .config import Target
+from .config import ConfigError, Target, parse_target
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +49,15 @@ targets_table = Table(
     Column("interval_seconds", Integer, nullable=False),
     Column("enabled", Boolean, nullable=False, default=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
+    # Added in v1.1 (targets can be managed from the dashboard). `source` is 'file' for targets that
+    # come from targets.yaml and 'ui' for targets added in the dashboard.
+    Column("source", String(10), nullable=False, server_default=text("'file'")),
+    Column("method", String(10), nullable=False, server_default=text("'GET'")),
+    Column("timeout_seconds", Float, nullable=False, server_default=text("10")),
+    Column("expected_status", String(100)),
+    Column("keyword", Text),
+    Column("verify_ssl", Boolean, nullable=False, server_default=true()),
+    Column("check_ssl_expiry", Boolean, nullable=False, server_default=true()),
 )
 
 checks_table = Table(
@@ -103,43 +116,94 @@ class Database:
 
     def init_schema(self) -> None:
         metadata.create_all(self.engine)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after the first release to an existing `targets` table."""
+        existing = {c["name"] for c in inspect(self.engine).get_columns(targets_table.name)}
+        missing = [c for c in targets_table.columns if c.name not in existing]
+        if not missing:
+            return
+        with self.engine.begin() as conn:
+            for column in missing:
+                ddl = CreateColumn(column).compile(dialect=self.engine.dialect)
+                conn.execute(text(f"ALTER TABLE {targets_table.name} ADD COLUMN {ddl}"))
+                log.info("Database upgraded: added targets.%s", column.name)
 
     def dispose(self) -> None:
         self.engine.dispose()
 
     # ---- targets -------------------------------------------------------------------------
-    def sync_targets(self, targets: Iterable[Target]) -> dict[str, int]:
-        """Upsert the configured targets, disable any that were removed. Returns name -> id."""
+    def sync_file_targets(self, targets: Iterable[Target]) -> dict[str, int]:
+        """Upsert targets from targets.yaml (source='file') and disable file targets that were
+        removed from the file. Targets added in the dashboard are never touched, except that a
+        name defined in the file takes over a dashboard target with the same name.
+        Returns name -> id for the given targets."""
         targets = list(targets)
         wanted = {t.name for t in targets}
         with self.engine.begin() as conn:
             existing = {
-                row.name: row.id for row in conn.execute(select(targets_table.c.name, targets_table.c.id))
+                row.name: (row.id, row.source)
+                for row in conn.execute(
+                    select(targets_table.c.name, targets_table.c.id, targets_table.c.source)
+                )
             }
             for t in targets:
+                values = dict(
+                    url=t.url,
+                    interval_seconds=t.interval_seconds,
+                    enabled=True,
+                    source="file",
+                    method=t.method,
+                    timeout_seconds=t.timeout_seconds,
+                    expected_status=",".join(str(c) for c in t.expected_status) or None,
+                    keyword=t.keyword,
+                    verify_ssl=t.verify_ssl,
+                    check_ssl_expiry=t.check_ssl_expiry,
+                )
                 if t.name in existing:
                     conn.execute(
-                        update(targets_table)
-                        .where(targets_table.c.id == existing[t.name])
-                        .values(url=t.url, interval_seconds=t.interval_seconds, enabled=True)
+                        update(targets_table).where(targets_table.c.id == existing[t.name][0]).values(**values)
                     )
                 else:
                     result = conn.execute(
-                        insert(targets_table).values(
-                            name=t.name,
-                            url=t.url,
-                            interval_seconds=t.interval_seconds,
-                            enabled=True,
-                            created_at=utcnow(),
-                        )
+                        insert(targets_table).values(name=t.name, created_at=utcnow(), **values)
                     )
-                    existing[t.name] = result.inserted_primary_key[0]
-            removed = [tid for name, tid in existing.items() if name not in wanted]
+                    existing[t.name] = (result.inserted_primary_key[0], "file")
+            removed = [tid for name, (tid, src) in existing.items() if name not in wanted and src == "file"]
             if removed:
                 conn.execute(
                     update(targets_table).where(targets_table.c.id.in_(removed)).values(enabled=False)
                 )
-        return {name: tid for name, tid in existing.items() if name in wanted}
+        return {name: existing[name][0] for name in wanted}
+
+    def list_ui_targets(self) -> list[tuple[Target, int]]:
+        """Enabled targets added from the dashboard. Invalid rows are skipped with an error log."""
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                select(targets_table)
+                .where(targets_table.c.source == "ui")
+                .where(targets_table.c.enabled.is_(True))
+                .order_by(targets_table.c.id)
+            ).all()
+        result: list[tuple[Target, int]] = []
+        for i, row in enumerate(rows):
+            raw = {
+                "name": row.name,
+                "url": row.url,
+                "method": row.method,
+                "interval_seconds": row.interval_seconds,
+                "timeout_seconds": row.timeout_seconds,
+                "expected_status": [int(c) for c in (row.expected_status or "").split(",") if c.strip().isdigit()],
+                "keyword": row.keyword,
+                "verify_ssl": row.verify_ssl,
+                "check_ssl_expiry": row.check_ssl_expiry,
+            }
+            try:
+                result.append((parse_target(raw, i), row.id))
+            except ConfigError as exc:
+                log.error("Skipping invalid dashboard target %r: %s", row.name, exc)
+        return result
 
     # ---- checks --------------------------------------------------------------------------
     def insert_check(self, target_id: int, result: CheckResult) -> None:

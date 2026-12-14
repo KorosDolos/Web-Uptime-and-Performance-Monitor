@@ -14,7 +14,8 @@ TLS-certificate expiry. Get **Telegram alerts** when something goes down or reco
 - **TLS certificate expiry** tracking and warning
 - **Incidents**: an outage is declared only after N consecutive failures (default 2), so one blip never pages you.
   One alert when it goes down, one when it recovers (with the downtime), no spam in between
-- **Hot reload**: edit `config/targets.yaml` and the monitor picks it up within 60 seconds, no restart
+- **Add sites from the browser**: the dashboard's *Manage sites* tab adds, edits, pauses and deletes monitored URLs; the
+  monitor starts checking them within ~15 seconds. `config/targets.yaml` still works and hot-reloads too
 - Streamlit dashboard (status table, uptime %, avg/p95 latency, charts, incident history, optional password)
 - Prometheus metrics endpoint plus a pre-built, auto-provisioned Grafana dashboard
 - Automatic data retention (default 30 days), graceful shutdown, DB reconnects, CI workflow
@@ -88,7 +89,19 @@ docker compose down -v                  # stop AND delete all data
 
 ### Configure what to monitor
 
-`config/targets.yaml`:
+**Option 1: from the dashboard (no files).** Open http://localhost:8501, go to **Manage sites**, fill in the name and
+URL (optionally interval, required text, accepted status codes) and click **Add site**. The monitor picks it up within
+about 15 seconds and the site appears in the Dashboard tab after its first check. Select a site you added to edit it,
+pause or resume it, or delete it (the *Also delete its history* box must be ticked). Sites defined in `targets.yaml`
+are listed too but can only be changed in that file; if the same name exists in both places, the file wins.
+Custom request headers (for tokens) are not available in the browser form, on purpose, so no secrets are stored
+in the database; use `targets.yaml` for those.
+
+> **Security:** anyone who can open the dashboard can make your monitor request URLs. That is fine on your own
+> laptop. If the dashboard is reachable from the internet, set `DASHBOARD_PASSWORD` (editing is then enabled for
+> people who know it) or set `ALLOW_TARGET_EDITING=false`.
+
+**Option 2: edit `config/targets.yaml`:**
 
 ```yaml
 targets:
@@ -144,7 +157,7 @@ python -m monitor.main                         # terminal 1: the monitor (metric
 streamlit run dashboard/app.py                 # terminal 2: the dashboard on :8501
 ```
 
-Tables are created automatically on first start. Run the tests and linter with `python -m pytest` and `ruff check .`.
+Tables are created (and older ones upgraded) automatically on first start. Run the tests and linter with `python -m pytest` and `ruff check .`.
 
 ---
 
@@ -203,7 +216,8 @@ sometimes "out of capacity" in a region; retry later or try another availability
 
 6. Open `http://<PUBLIC_IP>:8501` and `http://<PUBLIC_IP>:3000`.
 
-**Security:** plain HTTP is fine for a quick start, but set `DASHBOARD_PASSWORD` and a strong
+**Security:** plain HTTP is fine for a quick start, but always set `DASHBOARD_PASSWORD` (it also controls who can add
+sites) and a strong
 `GRAFANA_ADMIN_PASSWORD`. Better: don't open 8501/3000 at all; change the compose port mappings to
 `127.0.0.1:8501:8501` / `127.0.0.1:3000:3000` and reach them through an SSH tunnel
 (`ssh -L 8501:localhost:8501 -L 3000:localhost:3000 ubuntu@<PUBLIC_IP>`), or put Caddy in front for automatic
@@ -251,6 +265,9 @@ on a VM (Option A/B) or any always-on machine. The database must be reachable fr
    DASHBOARD_PASSWORD = "choose-a-password"
    ```
 
+   With a password set, the *Manage sites* tab is enabled; sites added there are stored in the shared database and
+   picked up by the monitor wherever it runs.
+
 5. Deploy. The app sleeps after 12 hours without visitors and wakes with one click; that only affects the
    dashboard, never the monitor.
 
@@ -275,6 +292,31 @@ Example alert rule if you also want Prometheus-side alerting: `uptime_target_up 
 
 ---
 
+## 5. Upload to GitHub
+
+Create an empty repository on https://github.com/new (name it `web-uptime-monitor`, **do not** add a README,
+license or .gitignore), then from the project folder:
+
+```bash
+git init -b main
+git add .
+git commit -m "Initial commit: web uptime & performance monitor"
+git remote add origin https://github.com/YOUR_USERNAME/web-uptime-monitor.git
+git push -u origin main
+```
+
+Or with the GitHub CLI (creates the repo and pushes in one step):
+
+```bash
+git init -b main && git add . && git commit -m "Initial commit"
+gh repo create web-uptime-monitor --public --source=. --remote=origin --push
+```
+
+`.env` and `.streamlit/secrets.toml` are in `.gitignore`; check `git status` to make sure no secrets are staged.
+After the first push, the **CI** workflow (lint, tests, config validation, Docker build) runs automatically
+on the *Actions* tab. Then replace `YOUR_USERNAME` in this README (the CI badge and clone URLs).
+
+---
 
 ## 6. Configuration reference
 
@@ -291,12 +333,13 @@ Example alert rule if you also want Prometheus-side alerting: `uptime_target_up 
 | `MAX_WORKERS`           | `20`                   | Concurrent checks                                             |
 | `LOG_LEVEL`             | `INFO`                 | `DEBUG`, `INFO`, `WARNING`, ...                               |
 | `DASHBOARD_PASSWORD`    | empty                  | Optional Streamlit password (env var or Streamlit secret)     |
+| `ALLOW_TARGET_EDITING`  | `true` in compose, otherwise off unless a password is set | Enables the *Manage sites* form |
 | `TELEGRAM_API_URL`      | `https://api.telegram.org` | Override for proxies or testing                           |
 
 ## 7. Operations
 
 ```bash
-# Update to a new version
+# Update to a new version (the database is upgraded automatically, your data is kept)
 git pull && docker compose up -d --build
 
 # Backup / restore the database
